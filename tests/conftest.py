@@ -34,17 +34,20 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 
-# ── Subprocess-per-test isolation plugin ────────────────────────────────────
-# The plugin at ``tests/_isolate_plugin.py`` runs each test in a freshly
-# spawned Python subprocess. It is registered via ``addopts = "-p
-# tests._isolate_plugin"`` in pyproject.toml — loading there (instead of via
-# ``pytest_plugins`` here) sidesteps a PytestAssertRewriteWarning that would
-# fire on every run. The plugin replaces the historic _reset_module_state
-# autouse fixture (manual state clearing) with true process isolation. Works
-# on Linux, macOS, and Windows (uses ``multiprocessing.spawn``, not POSIX
-# fork).
+# ── Per-file process isolation ──────────────────────────────────────────────
+# Tests run via ``scripts/run_tests_parallel.py``, which spawns a fresh
+# ``python -m pytest <file>`` subprocess per test file. Cross-file state
+# leakage (module-level dicts, ContextVars, caches) is impossible: each
+# file gets a clean Python interpreter. Intra-file ordering is the test
+# author's responsibility — if test A in foo.py mutates state that test B
+# in foo.py reads, that's a real bug to fix in the file (it would also
+# bite anyone running ``pytest tests/foo.py`` directly).
 #
-# See ``tests/_isolate_plugin.py`` for the full design notes.
+# This replaces the historic _reset_module_state autouse fixture (manual
+# state clearing) and the brief experiment with subprocess-per-test
+# isolation (too slow at ~17k tests).
+#
+# See ``scripts/run_tests_parallel.py`` for the runner.
 
 
 # ── Credential env-var filter ──────────────────────────────────────────────
@@ -378,12 +381,16 @@ def _isolate_hermes_home(_hermetic_environment):
     return None
 
 
-# ── Module-level state reset — replaced by subprocess isolation ────────────
+# ── Module-level state reset — replaced by per-file process isolation ──────
 #
-# Each test runs in a freshly-spawned subprocess via
-# ``tests/_isolate_plugin.py``, so module-level dicts / sets / ContextVars
-# from one test cannot leak into the next. No manual per-module clearing
-# needed.
+# Each test FILE runs in a freshly-spawned ``python -m pytest <file>``
+# subprocess via ``scripts/run_tests_parallel.py``, so module-level dicts /
+# sets / ContextVars from tests in one file cannot leak into tests in
+# another file. No manual per-module clearing needed.
+#
+# Within a single file, ordering is the author's responsibility. If your
+# tests in the same file share mutable state, either reset it explicitly
+# in a fixture or split them across files.
 #
 # The skill ``test-suite-cascade-diagnosis`` documents the cascade patterns
 # this replaces; the running example was ``test_command_guards`` failing
