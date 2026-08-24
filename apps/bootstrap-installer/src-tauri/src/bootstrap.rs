@@ -384,6 +384,55 @@ pub(crate) fn spawn_installed_desktop(install_root: &std::path::Path) -> std::io
 }
 
 #[cfg(target_os = "macos")]
+const HERMES_DESKTOP_BUNDLE_ID: &str = "com.nousresearch.hermes";
+
+#[cfg(target_os = "macos")]
+fn macos_lsappinfo_reports_running(stdout: &[u8]) -> bool {
+    !String::from_utf8_lossy(stdout).trim().is_empty()
+}
+
+#[cfg(target_os = "macos")]
+fn macos_desktop_process_is_running() -> bool {
+    // `pgrep` cannot reliably see GUI applications on current macOS releases.
+    // LaunchServices is authoritative for whether this bundle is registered as
+    // running. `lsappinfo find` unfortunately exits 0 even when it prints no
+    // match, so the stdout content is the actual predicate.
+    std::process::Command::new("/usr/bin/lsappinfo")
+        .args([
+            "find",
+            &format!("bundleID={HERMES_DESKTOP_BUNDLE_ID}"),
+        ])
+        .output()
+        .map(|output| macos_lsappinfo_reports_running(&output.stdout))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "macos")]
+fn desktop_launch_command_std_for_state(
+    exe_path: &std::path::Path,
+    install_root: &std::path::Path,
+    desktop_is_running: bool,
+) -> std::process::Command {
+    if desktop_is_running {
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        cmd.args(["-b", HERMES_DESKTOP_BUNDLE_ID]);
+        cmd.current_dir(crate::paths::hermes_home());
+        return cmd;
+    }
+
+    if let Some(app_bundle) = app_bundle_for_exe(exe_path) {
+        let mut cmd = std::process::Command::new("/usr/bin/open");
+        cmd.arg(app_bundle);
+        cmd.current_dir(crate::paths::hermes_home());
+        return cmd;
+    }
+
+    let mut cmd = std::process::Command::new(exe_path);
+    cmd.current_dir(exe_path.parent().unwrap_or(install_root));
+    cmd
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn open_macos_app_detached(app_bundle: &std::path::Path) -> std::io::Result<()> {
     let mut cmd = std::process::Command::new("/usr/bin/open");
     cmd.arg(app_bundle);
@@ -426,17 +475,19 @@ fn desktop_launch_command_std(
 ) -> std::process::Command {
     #[cfg(target_os = "macos")]
     {
-        if let Some(app_bundle) = app_bundle_for_exe(exe_path) {
-            let mut cmd = std::process::Command::new("/usr/bin/open");
-            cmd.arg(app_bundle);
-            cmd.current_dir(crate::paths::hermes_home());
-            return cmd;
-        }
+        desktop_launch_command_std_for_state(
+            exe_path,
+            install_root,
+            macos_desktop_process_is_running(),
+        )
     }
 
-    let mut cmd = std::process::Command::new(exe_path);
-    cmd.current_dir(exe_path.parent().unwrap_or(install_root));
-    cmd
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut cmd = std::process::Command::new(exe_path);
+        cmd.current_dir(exe_path.parent().unwrap_or(install_root));
+        cmd
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,6 +1132,48 @@ mod tests {
             resolve_hermes_desktop_app(&root).is_none(),
             "no resolved app when nothing has been built"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn lsappinfo_output_is_the_running_predicate() {
+        assert!(macos_lsappinfo_reports_running(
+            b"ASN:0x0-0x148148-\"Hermes\":\n"
+        ));
+        assert!(!macos_lsappinfo_reports_running(b"\n"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installed_launcher_activates_running_desktop_by_bundle_id() {
+        let root = unique_tmp_dir("running-desktop-launch");
+        make_release_tree(&root);
+        let exe = resolve_hermes_desktop_exe(&root).expect("desktop executable");
+
+        let command = desktop_launch_command_std_for_state(&exe, &root, true);
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        assert_eq!(args, ["-b", "com.nousresearch.hermes"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn installed_launcher_opens_built_bundle_when_desktop_is_not_running() {
+        let root = unique_tmp_dir("stopped-desktop-launch");
+        let expected_bundle = make_release_tree(&root);
+        let exe = resolve_hermes_desktop_exe(&root).expect("desktop executable");
+
+        let command = desktop_launch_command_std_for_state(&exe, &root, false);
+        let args = command.get_args().collect::<Vec<_>>();
+
+        assert_eq!(command.get_program(), "/usr/bin/open");
+        assert_eq!(args, [expected_bundle.as_os_str()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

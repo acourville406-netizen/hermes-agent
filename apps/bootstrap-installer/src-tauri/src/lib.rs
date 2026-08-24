@@ -138,7 +138,7 @@ pub fn run() {
                             // before we exit (mirrors launch_hermes_desktop).
                             std::thread::sleep(std::time::Duration::from_millis(200));
                             tracing::info!(
-                                "hermes already installed — relaunched desktop; exiting installer"
+                                "hermes already installed — opened existing desktop; exiting installer"
                             );
                             app.handle().exit(0);
                             return Ok(());
